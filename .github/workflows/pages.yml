@@ -23,6 +23,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 8
+    outputs:
+      publish: ${{ steps.prepare.outputs.publish }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/configure-pages@v5
@@ -31,18 +33,24 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install beautifulsoup4==4.14.3
       - name: Build the approved homepage
+        id: prepare
         run: |
-          python build_stories.py dist "$STORY_DATE"
+          python build_stories.py dist "$STORY_DATE" --event "$GITHUB_EVENT_NAME" --github-output "$GITHUB_OUTPUT"
+          if grep -qx 'publish=false' "$GITHUB_OUTPUT"; then
+            exit 0
+          fi
           for page in index stories about book materials delegation price-objection; do
             test -s "dist/$page.html"
           done
         env:
           STORY_DATE: ${{ inputs.story_date }}
       - uses: actions/upload-pages-artifact@v4
+        if: steps.prepare.outputs.publish == 'true'
         with:
           path: dist
   publish:
     needs: build
+    if: needs.build.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     environment:
