@@ -1,19 +1,53 @@
 """Build the home page with the two scheduled rubrics for one Moscow date."""
+from argparse import ArgumentParser
 from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import re
-import sys
+from time import time_ns
 from urllib.request import Request, urlopen
 
 from bs4 import BeautifulSoup
 
 ROOT = Path(__file__).resolve().parent
 MOSCOW = timezone(timedelta(hours=3))
+SCHEDULED_HOUR = 22
+PUBLIC_STORIES = "https://sopov-tolead.ru/stories.html"
 RUBRICS = {
     "sopov_lider": (r"как не (?:нужно|надо) управлять", "Как не нужно управлять", "Из практики управления"),
     "sopov_praktika": (r"с мир[ау] по нитке", "С миру по нитке…", "Из практики продаж"),
 }
+
+
+def story_day(requested_day, event, now):
+    if requested_day:
+        return date.fromisoformat(requested_day)
+    moscow_now = now.astimezone(MOSCOW)
+    if event == "schedule" and moscow_now.hour < SCHEDULED_HOUR:
+        return moscow_now.date() - timedelta(days=1)
+    return moscow_now.date()
+
+
+def published_story_day(html):
+    page = BeautifulSoup(html, "html.parser")
+    days = set()
+    for channel in RUBRICS:
+        stamps = page.select(f'.story-edition article[data-channel="{channel}"] .rubric time[datetime]')
+        if len(stamps) != 1:
+            raise RuntimeError(f"Cannot verify the public date for {channel}; keep the deployed page")
+        days.add(date.fromisoformat(stamps[0]["datetime"]))
+    if len(days) != 1:
+        raise RuntimeError("The published stories have different dates; keep the deployed page")
+    return days.pop()
+
+
+def read_published_story_day():
+    request = Request(
+        f"{PUBLIC_STORIES}?check={time_ns()}",
+        headers={"User-Agent": "sopov-site-publication-check/1.0", "Cache-Control": "no-cache"},
+    )
+    with urlopen(request, timeout=15) as response:
+        return published_story_day(response.read())
 
 
 def read_story(channel, pattern, day):
@@ -121,7 +155,28 @@ def build(output, day):
         (output / filename).write_text(str(document), encoding="utf-8")
 
 
+def main(argv=None, *, now=None):
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("requested_day", nargs="?", default="")
+    parser.add_argument("--event", choices=("schedule", "workflow_dispatch"), default="workflow_dispatch")
+    parser.add_argument("--github-output", type=Path, help="Guard the public edition and report whether to publish.")
+    args = parser.parse_args(argv)
+    day = story_day(args.requested_day, args.event, now or datetime.now(MOSCOW))
+    should_publish = True
+    if args.github_output is not None:
+        current_day = read_published_story_day()
+        if day < current_day:
+            print(f"Skip {day}: the public page already has {current_day}")
+            should_publish = False
+
+    if should_publish:
+        build(args.output, day)
+
+    if args.github_output is not None:
+        with args.github_output.open("a", encoding="utf-8") as result:
+            result.write("publish=true\n" if should_publish else "publish=false\n")
+
+
 if __name__ == "__main__":
-    requested_day = sys.argv[2] if len(sys.argv) > 2 else ""
-    day = date.fromisoformat(requested_day) if requested_day else datetime.now(MOSCOW).date()
-    build(Path(sys.argv[1]), day)
+    main()
