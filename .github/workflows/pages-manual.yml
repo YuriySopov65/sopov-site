@@ -1,0 +1,55 @@
+name: Deploy pinned editorial release or rollback
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Exact approved Pages package
+        required: true
+        type: choice
+        options:
+          - release
+          - rollback
+
+permissions: {}
+concurrency:
+  group: pages-deployment
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify and stage only the approved public files
+        env:
+          PACKAGE: ${{ inputs.package }}
+        run: python3 -B stage_pages.py "$PACKAGE" . "$RUNNER_TEMP/artifact.tar"
+      - name: Upload the Pages archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  deploy:
+    needs: prepare
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: pages
+        with:
+          artifact_name: github-pages
